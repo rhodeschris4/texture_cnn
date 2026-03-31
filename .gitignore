@@ -1,0 +1,32 @@
+# Dataset (download separately)
+KTH-TIPS2-b/
+
+# Texture image folders
+textures/
+textures_processed/
+mystery_textures/
+mystery_textures_processed/
+
+# Plots (regenerated during training)
+plots/
+
+# Precomputed features (regenerated via precompute_dsp.py)
+dsp_features.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# tar/zip archives
+*.tar
+*.tar.gz
+*.zip
