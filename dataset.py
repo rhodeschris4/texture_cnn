@@ -1,11 +1,6 @@
 """
 KTH-TIPS2 Dataset Module
-v3: Data augmentation before FFT, precomputed DSP cache support.
-
-Augmentations are applied to the raw grayscale image BEFORE computing the FFT.
-This is important: a rotation in the spatial domain becomes a rotation in the
-Cartesian spectrum (hard for CNN) vs a shift in the log-polar spectrum (easy).
-This directly tests the theoretical motivation for log-polar.
+v4: color_mode support (grayscale or rgb), augmentation, precomputed DSP cache.
 """
 
 import json
@@ -19,7 +14,7 @@ import torch
 from PIL import Image, ImageOps
 from torch.utils.data import Dataset
 
-from extract_features import extract_all_features
+from extract_features import extract_all_features, extract_all_features_rgb
 from preprocess import cartesian_fft, logpolar_fft
 
 SAMPLES = ["a", "b", "c", "d"]
@@ -55,31 +50,21 @@ def discover_dataset(root: str) -> Tuple[List[str], dict]:
 
 
 def augment_image(img: np.ndarray) -> np.ndarray:
-    """Apply random augmentations to grayscale image before FFT.
+    """Apply random augmentations before FFT. Works for both grayscale and RGB."""
+    h, w = img.shape[:2]
 
-    Augmentations:
-        - Random horizontal flip (50%)
-        - Random vertical flip (50%)
-        - Random rotation (0-360 degrees)
-        - Random brightness/contrast jitter
-    """
-    h, w = img.shape
-
-    # random flips
     if random.random() > 0.5:
         img = np.fliplr(img).copy()
     if random.random() > 0.5:
         img = np.flipud(img).copy()
 
-    # random rotation (continuous, 0-360)
     angle = random.uniform(0, 360)
     center = (w // 2, h // 2)
     M = cv2.getRotationMatrix2D(center, angle, 1.0)
     img = cv2.warpAffine(img, M, (w, h), borderMode=cv2.BORDER_REFLECT)
 
-    # random brightness/contrast jitter
-    alpha = random.uniform(0.8, 1.2)  # contrast
-    beta = random.uniform(-15, 15)  # brightness
+    alpha = random.uniform(0.8, 1.2)
+    beta = random.uniform(-15, 15)
     img = np.clip(alpha * img + beta, 0, 255).astype(np.float32)
 
     return img
@@ -93,10 +78,11 @@ class KTHTIPS2Dataset(Dataset):
         samples: Which samples to include.
         fft_mode: "cartesian" or "logpolar".
         use_dsp: Whether to return the 80-dim DSP feature vector.
+        color_mode: "grayscale" or "rgb".
         dsp_cache_path: Path to precomputed dsp_features.json.
         img_size: Target image size before FFT.
         fft_size: Output size of the FFT spectrum for CNN input.
-        augment: Whether to apply data augmentation (use True for train, False for test).
+        augment: Whether to apply data augmentation (True for train, False for test).
     """
 
     def __init__(
@@ -105,6 +91,7 @@ class KTHTIPS2Dataset(Dataset):
         samples: List[str],
         fft_mode: Literal["cartesian", "logpolar"] = "cartesian",
         use_dsp: bool = True,
+        color_mode: Literal["grayscale", "rgb"] = "grayscale",
         dsp_cache_path: str = None,
         img_size: int = 200,
         fft_size: int = 200,
@@ -114,6 +101,7 @@ class KTHTIPS2Dataset(Dataset):
         self.root = Path(root)
         self.fft_mode = fft_mode
         self.use_dsp = use_dsp
+        self.color_mode = color_mode
         self.img_size = img_size
         self.fft_size = fft_size
         self.augment = augment
@@ -129,7 +117,7 @@ class KTHTIPS2Dataset(Dataset):
                 self.dsp_cache = json.load(f)
             print(f"  Loaded precomputed DSP features ({len(self.dsp_cache)} images)")
 
-        # collect all (path, label) pairs for the requested samples
+        # collect all (path, label) pairs
         self.items = []
         for mat in self.materials:
             for s in samples:
@@ -141,16 +129,29 @@ class KTHTIPS2Dataset(Dataset):
 
         aug_str = " +aug" if augment else ""
         cache_str = " (cached)" if self.dsp_cache else ""
+        self.dsp_dim = 144 if color_mode == "rgb" else 46
         print(
             f"  Dataset: {len(self.items)} images, {self.num_classes} classes, "
-            f"samples={samples}, mode={fft_mode}, dsp={use_dsp}{cache_str}{aug_str}"
+            f"samples={samples}, mode={fft_mode}, color={color_mode}, "
+            f"dsp={use_dsp} ({self.dsp_dim}-dim){cache_str}{aug_str}"
         )
 
     def __len__(self):
         return len(self.items)
 
+    def _load_image(self, path: Path) -> np.ndarray:
+        """Load image as grayscale or RGB numpy array, resized to self.img_size."""
+        img = Image.open(path)
+        if self.color_mode == "grayscale":
+            img = ImageOps.grayscale(img)
+        else:
+            img = img.convert("RGB")
+        if img.size != (self.img_size, self.img_size):
+            img = img.resize((self.img_size, self.img_size), Image.BILINEAR)
+        return np.array(img, dtype=np.float32)
+
     def _load_gray(self, path: Path) -> np.ndarray:
-        """Load image as grayscale numpy array, resized to self.img_size."""
+        """Load as grayscale for DSP features (always grayscale regardless of color_mode)."""
         img = Image.open(path)
         img = ImageOps.grayscale(img)
         if img.size != (self.img_size, self.img_size):
@@ -159,9 +160,9 @@ class KTHTIPS2Dataset(Dataset):
 
     def __getitem__(self, idx) -> dict:
         path, label = self.items[idx]
-        img = self._load_gray(path)
+        img = self._load_image(path)
 
-        # augment BEFORE FFT — this is what tests rotation/scale invariance
+        # augment BEFORE FFT
         if self.augment:
             img = augment_image(img)
 
@@ -173,8 +174,11 @@ class KTHTIPS2Dataset(Dataset):
         else:
             spectrum = cartesian_fft(img, output_size=self.fft_size)
 
-        # (H, W) -> (1, H, W) for single-channel CNN input
-        spectrum_tensor = torch.from_numpy(spectrum).unsqueeze(0)
+        # grayscale: (H, W) -> (1, H, W), rgb: already (3, H, W) from preprocess
+        if spectrum.ndim == 2:
+            spectrum_tensor = torch.from_numpy(spectrum).unsqueeze(0)
+        else:
+            spectrum_tensor = torch.from_numpy(spectrum)
 
         result = {
             "spectrum": spectrum_tensor,
@@ -182,14 +186,17 @@ class KTHTIPS2Dataset(Dataset):
         }
 
         if self.use_dsp:
-            # use precomputed cache (from un-augmented image)
-            # augmented DSP would be different each time, but the cache gives
-            # a stable baseline — the CNN branch handles the augmentation
+            # DSP features: use cache if available, otherwise compute
             rel_path = str(path.relative_to(self.root))
             if self.dsp_cache and rel_path in self.dsp_cache:
                 dsp_features = np.array(self.dsp_cache[rel_path], dtype=np.float32)
+            elif self.color_mode == "rgb":
+                # need the un-augmented RGB image for consistent features
+                rgb_img = self._load_image(path)
+                dsp_features = extract_all_features_rgb(rgb_img)
             else:
-                dsp_features = extract_all_features(img)
+                gray_img = self._load_gray(path)
+                dsp_features = extract_all_features(gray_img)
             result["dsp"] = torch.from_numpy(dsp_features).float()
 
         return result

@@ -1,7 +1,7 @@
 """
-Model Architecture Module
-CNN for FFT spectra, MLP for DSP features, and their fusion.
-v2: Deeper CNN with residual connections, better regularization.
+Model Architecture Module v2
+Deeper CNN with residual blocks, MLP for DSP features, and fusion.
+Supports configurable input channels (1 for grayscale, 3 for RGB).
 """
 
 import torch
@@ -30,19 +30,14 @@ class ResBlock(nn.Module):
 class CNNBranch(nn.Module):
     """Deeper CNN with residual blocks for processing FFT magnitude spectra.
 
-    Architecture:
-        Conv 32 (stride 2) → ResBlock → Conv 64 (stride 2) → ResBlock →
-        Conv 128 (stride 2) → ResBlock → Conv 256 (stride 2) → ResBlock →
-        AdaptiveAvgPool → FC
-
-    Input: (B, 1, fft_size, fft_size)
+    Input: (B, in_channels, H, W)
     Output: (B, feat_dim)
     """
 
-    def __init__(self, feat_dim: int = 256):
+    def __init__(self, in_channels: int = 1, feat_dim: int = 256):
         super().__init__()
         self.stem = nn.Sequential(
-            nn.Conv2d(1, 32, kernel_size=5, stride=2, padding=2),
+            nn.Conv2d(in_channels, 32, kernel_size=5, stride=2, padding=2),
             nn.BatchNorm2d(32),
             nn.ReLU(),
         )
@@ -64,7 +59,7 @@ class CNNBranch(nn.Module):
             nn.BatchNorm2d(256),
             nn.ReLU(),
         )
-        self.pool = nn.AdaptiveAvgPool2d(1)  # global average pool -> (B, 256, 1, 1)
+        self.pool = nn.AdaptiveAvgPool2d(1)
         self.fc = nn.Sequential(
             nn.Linear(256, feat_dim),
             nn.ReLU(),
@@ -83,11 +78,7 @@ class CNNBranch(nn.Module):
 
 
 class MLPBranch(nn.Module):
-    """MLP for processing the 80-dim DSP feature vector.
-
-    Input: (B, 80)
-    Output: (B, mlp_feat_dim)
-    """
+    """MLP for processing the 80-dim DSP feature vector."""
 
     def __init__(self, input_dim: int = 80, feat_dim: int = 64):
         super().__init__()
@@ -110,6 +101,7 @@ class TextureClassifier(nn.Module):
 
     Args:
         num_classes: Number of material classes (11 for KTH-TIPS2).
+        in_channels: 1 for grayscale FFT, 3 for RGB FFT.
         use_dsp: Whether to include the DSP feature branch.
         dsp_dim: Dimensionality of DSP feature vector (80).
         cnn_feat_dim: CNN branch output dimension.
@@ -119,6 +111,7 @@ class TextureClassifier(nn.Module):
     def __init__(
         self,
         num_classes: int = 11,
+        in_channels: int = 1,
         use_dsp: bool = True,
         dsp_dim: int = 80,
         cnn_feat_dim: int = 256,
@@ -127,7 +120,7 @@ class TextureClassifier(nn.Module):
         super().__init__()
         self.use_dsp = use_dsp
 
-        self.cnn = CNNBranch(feat_dim=cnn_feat_dim)
+        self.cnn = CNNBranch(in_channels=in_channels, feat_dim=cnn_feat_dim)
 
         if use_dsp:
             self.mlp = MLPBranch(input_dim=dsp_dim, feat_dim=mlp_feat_dim)

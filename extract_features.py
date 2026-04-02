@@ -5,21 +5,16 @@ from numpy.matlib import meshgrid
 
 # FFT preprocessing functions
 def compute_magnitude(img: np.ndarray) -> np.ndarray:
-    # normalize img to [0.0, 1.0] if needed
     if img.dtype == np.uint8:
         img = img.astype(np.float32)
 
-    # perform fft, shift and get magnitude
     f = fft2(img)
     f_shifted = fftshift(f)
     mag = np.abs(f_shifted)
-
     return mag
 
 
 def get_grid(mag: np.ndarray):
-    # returns radius and angle arrays for magnitude spectrum
-
     H, W = mag.shape
     cy, cx = H // 2, W // 2
     y = np.arange(H) - cy
@@ -30,76 +25,44 @@ def get_grid(mag: np.ndarray):
     return radius, angles
 
 
-def radial_energy_profile(mag: np.ndarray, n_bins: int = 32) -> np.ndarray:
-    # calculating amount of energy at each frequency distance from the center,
-    # frequency distance being the linspace of the amount of bins
-
+def radial_energy_profile(mag: np.ndarray, n_bins: int = 16) -> np.ndarray:
+    """Energy at each frequency distance from center. Reduced from 32 to 16 bins."""
     radius, _ = get_grid(mag)
     max_r = np.sqrt((mag.shape[0] // 2) ** 2 + (mag.shape[1] // 2) ** 2)
     bins = np.linspace(0, max_r, n_bins + 1)
     profile = np.zeros(n_bins)
 
     for i in range(n_bins):
-        # which pixels are in ring i
         mask = (radius >= bins[i]) & (radius < bins[i + 1])
         if mask.sum() > 0:
-            profile[i] = mag[mask].mean()  # avg magnitude in specific ring
+            profile[i] = mag[mask].mean()
 
     return profile
 
 
-def band_energy_ratio(mag: np.ndarray, n_bands: int = 3) -> np.ndarray:
-    # this function splits the specturm into n amount of bands
-    # and retusn the fraction of the total energy in each band
-
-    radius, _ = get_grid(mag)
-    max_r = np.sqrt((mag.shape[0] // 2) ** 2 + (mag.shape[1] // 2) ** 2)
-    band_edges = np.linspace(0, max_r, n_bands + 1)
-    energy = mag**2
-    total = energy.sum()
-    ratios = np.zeros(n_bands)
-
-    # similar logic as func above, but we use energy istead of frequency
-    for i in range(n_bands):
-        mask = (radius >= band_edges[i]) & (radius < band_edges[i + 1])
-        ratios[i] = energy[mask].sum() / (total + 1e-10)  # 1e-10 so we dont divide by 0
-
-    return ratios
-
-
 def dominant_peak_freq(mag: np.ndarray, n_peaks: int = 3) -> np.ndarray:
-    # finds the radial frequencies of the top N magnitude peaks, excluding DC
-
+    """Radial frequencies of the top N magnitude peaks, excluding DC."""
     radius, _ = get_grid(mag)
 
-    # mask out DC
     dc_mask = radius < 5
     mag_no_dc = mag.copy()
     mag_no_dc[dc_mask] = 0
 
-    # list of 3 indices pointing to the n_peaks biggest values
     flat_idx = np.argsort(mag_no_dc.ravel())[::-1][:n_peaks]
-
-    # radial freq of the n_peaks dominant peaks in spectrum
     peak_freqs = radius.ravel()[flat_idx]
 
     return peak_freqs
 
 
 def spectral_centroid(mag: np.ndarray) -> float:
-    # compute mean radial frequency weighted by mag
-    # high = concentration at high freqs
-    # low = concentration at low freqs
-
+    """Mean radial frequency weighted by magnitude."""
     radius, _ = get_grid(mag)
     centroid = (mag * radius).sum() / (mag.sum() + 1e-10)
     return float(centroid)
 
 
 def spectral_spread(mag: np.ndarray) -> float:
-    # finds variance of radial freq weighted by magnitude
-    # measures how spread out energy is across freqs
-
+    """Variance of radial frequency weighted by magnitude."""
     radius, _ = get_grid(mag)
     centroid = spectral_centroid(mag)
     spread = (mag * (radius - centroid) ** 2).sum() / (mag.sum() + 1e-10)
@@ -107,10 +70,7 @@ def spectral_spread(mag: np.ndarray) -> float:
 
 
 def spectral_flatness(mag: np.ndarray) -> float:
-    # computes the spectral flatness: geometric mean / arithetic mean of mag
-    # value close to 1 = noise like (flat spectrum)
-    # value close to 0 = periodic (energy concentrated at specific freqs)
-
+    """Geometric mean / arithmetic mean. Near 1 = noise, near 0 = periodic."""
     flat_mag = mag.ravel()
     flat_mag = flat_mag[flat_mag > 0]
     geo_mean = np.exp(np.mean(np.log(flat_mag)))
@@ -119,10 +79,7 @@ def spectral_flatness(mag: np.ndarray) -> float:
 
 
 def peak_to_avg_ratio(mag: np.ndarray) -> float:
-    # computes max mag / mean mag
-    # high val = strong periodicity
-    # low val = stochastic texture
-
+    """Max magnitude / mean magnitude (excluding DC)."""
     radius, _ = get_grid(mag)
     dc_mask = radius < 5
     mag_no_dc = mag.copy()
@@ -130,19 +87,14 @@ def peak_to_avg_ratio(mag: np.ndarray) -> float:
     return float(mag_no_dc.max() / (mag_no_dc.mean() + 1e-10))
 
 
-def angular_energy_distribution(mag: np.ndarray, n_bins: int = 36) -> np.ndarray:
-    # split spectrum into n_bins and computes total energy per angular bin
-    # returns total energy in each angular bin
-    # splits it into pizza slices
-    # FFT spectrum is symmetric so we use angles [0, pi) and fold other half in
-
+def angular_energy_distribution(mag: np.ndarray, n_bins: int = 18) -> np.ndarray:
+    """Energy per angular bin. Reduced from 36 to 18 bins (10° each)."""
     radius, angles = get_grid(mag)
 
     dc_mask = radius < 5
     mag_no_dc = mag.copy()
     mag_no_dc[dc_mask] = 0
 
-    # fold angles into [0, pi)
     angles_folded = angles % np.pi
     bins = np.linspace(0, np.pi, n_bins + 1)
     ang_energy = np.zeros(n_bins)
@@ -155,39 +107,48 @@ def angular_energy_distribution(mag: np.ndarray, n_bins: int = 36) -> np.ndarray
 
 
 def isotropy_ratio(mag: np.ndarray) -> float:
-    # measures how isotropically energy is distributed across angles
-    # val near 1 = isotropic (no dominant direstion)
-    # vale near 0 = strongly directional
-
+    """Min/max angular energy. Near 1 = isotropic, near 0 = directional."""
     ang_energy = angular_energy_distribution(mag)
     return float(ang_energy.min() / (ang_energy.max() + 1e-10))
 
 
-def dominant_orientation(mag: np.ndarray) -> float:
-    # returns angle in degrees of dominant energy direction
-    # angle of angular bin with highest energy
-
-    n_bins = 36
+def dominant_orientations(mag: np.ndarray, n_top: int = 2) -> np.ndarray:
+    """Top N dominant orientation angles in degrees."""
+    n_bins = 18
     ang_energy = angular_energy_distribution(mag, n_bins=n_bins)
-    dominant_bin = np.argmax(ang_energy)
     bin_width = 180.0 / n_bins
 
-    # bin_width / 2 to get middle of bin
-    angle_deg = dominant_bin * bin_width + bin_width / 2
+    top_bins = np.argsort(ang_energy)[::-1][:n_top]
+    angles_deg = top_bins * bin_width + bin_width / 2
 
-    return float(angle_deg)
+    return angles_deg.astype(float)
 
 
-def extract_all_features(img: np.ndarray) -> np.ndarray:
-    mag = compute_magnitude(img)
+def extract_single_channel(mag: np.ndarray) -> np.ndarray:
+    """Extract features from a single-channel FFT magnitude spectrum.
 
-    # vector features
-    radial = radial_energy_profile(mag, n_bins=32)
-    bands = band_energy_ratio(mag, n_bands=3)
+    Returns 46 features:
+        - Radial energy profile: 16
+        - Dominant peak frequencies: 3
+        - Angular energy distribution: 18
+        - Spectral centroid: 1
+        - Spectral spread: 1
+        - Spectral flatness: 1
+        - Peak-to-average ratio: 1
+        - Isotropy ratio: 1
+        - Dominant orientations (top 2): 2
+        - Angular energy std: 1
+        - Angular energy skewness: 1
+    """
+    radial = radial_energy_profile(mag, n_bins=16)
     peaks = dominant_peak_freq(mag, n_peaks=3)
-    ang_dist = angular_energy_distribution(mag, n_bins=36)
+    ang_dist = angular_energy_distribution(mag, n_bins=18)
 
-    # scalar features
+    # angular stats
+    ang_std = float(np.std(ang_dist))
+    ang_mean = np.mean(ang_dist)
+    ang_skew = float(np.mean(((ang_dist - ang_mean) / (ang_std + 1e-10)) ** 3))
+
     scalars = np.array(
         [
             spectral_centroid(mag),
@@ -195,9 +156,63 @@ def extract_all_features(img: np.ndarray) -> np.ndarray:
             spectral_flatness(mag),
             peak_to_avg_ratio(mag),
             isotropy_ratio(mag),
-            dominant_orientation(mag),
+            *dominant_orientations(mag, n_top=2),
+            ang_std,
+            ang_skew,
         ]
     )
 
-    features = np.concatenate([radial, bands, peaks, ang_dist, scalars])
-    return features  # shape: (80,)
+    return np.concatenate([radial, peaks, ang_dist, scalars])  # shape: (46,)
+
+
+def extract_all_features(img: np.ndarray) -> np.ndarray:
+    """Extract features from a grayscale image.
+
+    Args:
+        img: Grayscale image (H, W).
+
+    Returns:
+        Feature vector, shape (46,).
+    """
+    mag = compute_magnitude(img)
+    return extract_single_channel(mag)
+
+
+def extract_all_features_rgb(img: np.ndarray) -> np.ndarray:
+    """Extract features from an RGB image — per-channel + cross-channel stats.
+
+    Args:
+        img: RGB image (H, W, 3).
+
+    Returns:
+        Feature vector, shape (144,).
+            - 46 features × 3 channels = 138
+            - 6 cross-channel features
+    """
+    assert img.ndim == 3 and img.shape[2] == 3, "Expected RGB image (H, W, 3)"
+
+    channel_features = []
+    channel_mags = []
+    for c in range(3):
+        mag = compute_magnitude(img[:, :, c])
+        channel_mags.append(mag)
+        channel_features.append(extract_single_channel(mag))
+
+    # cross-channel features: how similar are the R/G/B spectra?
+    # correlation between each pair of magnitude spectra
+    r_flat = channel_mags[0].ravel()
+    g_flat = channel_mags[1].ravel()
+    b_flat = channel_mags[2].ravel()
+
+    rg_corr = float(np.corrcoef(r_flat, g_flat)[0, 1])
+    rb_corr = float(np.corrcoef(r_flat, b_flat)[0, 1])
+    gb_corr = float(np.corrcoef(g_flat, b_flat)[0, 1])
+
+    # energy ratio between channels (which channel dominates?)
+    energies = [float((m**2).sum()) for m in channel_mags]
+    total_e = sum(energies) + 1e-10
+    channel_ratios = [e / total_e for e in energies]
+
+    cross_channel = np.array([rg_corr, rb_corr, gb_corr, *channel_ratios])
+
+    return np.concatenate([*channel_features, cross_channel])  # shape: (144,)

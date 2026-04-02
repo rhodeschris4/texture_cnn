@@ -1,6 +1,7 @@
 """
 FFT Preprocessing Module
 Computes Cartesian and Log-Polar FFT magnitude spectra for CNN input.
+Supports both grayscale (1-channel) and RGB (3-channel) modes.
 """
 
 import cv2
@@ -10,10 +11,10 @@ from numpy.fft import fft2, fftshift
 
 def compute_fft_magnitude(img: np.ndarray) -> np.ndarray:
     """Compute centered FFT magnitude spectrum with log compression.
-    
+
     Args:
-        img: Grayscale image (H, W), uint8 or float.
-    
+        img: Single-channel image (H, W), uint8 or float.
+
     Returns:
         Log-compressed magnitude spectrum, same spatial size as input.
     """
@@ -25,71 +26,77 @@ def compute_fft_magnitude(img: np.ndarray) -> np.ndarray:
     f = fft2(img)
     f_shifted = fftshift(f)
     mag = np.abs(f_shifted)
-    mag = np.log1p(mag)  # log(1 + mag) for dynamic range compression
+    mag = np.log1p(mag)
     return mag
 
 
-def cartesian_fft(img: np.ndarray, output_size: int = 128) -> np.ndarray:
+def _normalize(arr: np.ndarray) -> np.ndarray:
+    """Normalize array to [0, 1]."""
+    mn, mx = arr.min(), arr.max()
+    if mx - mn > 1e-10:
+        return ((arr - mn) / (mx - mn)).astype(np.float32)
+    return np.zeros_like(arr, dtype=np.float32)
+
+
+def cartesian_fft(img: np.ndarray, output_size: int = 200) -> np.ndarray:
     """Compute Cartesian FFT spectrum, resized and normalized for CNN input.
-    
+
     Args:
-        img: Grayscale image (H, W).
+        img: Grayscale (H, W) or RGB (H, W, 3) image.
         output_size: Resize spectrum to (output_size, output_size).
-    
+
     Returns:
-        Normalized spectrum in [0, 1], shape (output_size, output_size).
+        Grayscale: (output_size, output_size)
+        RGB: (3, output_size, output_size) — channels-first for PyTorch
     """
-    mag = compute_fft_magnitude(img)
-    mag_resized = cv2.resize(mag, (output_size, output_size), interpolation=cv2.INTER_LINEAR)
-
-    # normalize to [0, 1]
-    mn, mx = mag_resized.min(), mag_resized.max()
-    if mx - mn > 1e-10:
-        mag_resized = (mag_resized - mn) / (mx - mn)
+    if img.ndim == 3 and img.shape[2] == 3:
+        channels = []
+        for c in range(3):
+            mag = compute_fft_magnitude(img[:, :, c])
+            mag = cv2.resize(
+                mag, (output_size, output_size), interpolation=cv2.INTER_LINEAR
+            )
+            channels.append(_normalize(mag))
+        return np.stack(channels, axis=0)  # (3, H, W)
     else:
-        mag_resized = np.zeros_like(mag_resized)
+        mag = compute_fft_magnitude(img)
+        mag = cv2.resize(
+            mag, (output_size, output_size), interpolation=cv2.INTER_LINEAR
+        )
+        return _normalize(mag)
 
-    return mag_resized.astype(np.float32)
 
-
-def logpolar_fft(img: np.ndarray, angular_bins: int = 128, radial_bins: int = 128) -> np.ndarray:
+def logpolar_fft(
+    img: np.ndarray, angular_bins: int = 200, radial_bins: int = 200
+) -> np.ndarray:
     """Compute Log-Polar FFT spectrum for rotation/scale invariance.
-    
-    The log-polar transform converts:
-        - Rotation in spatial domain → Translation along angular axis
-        - Scaling in spatial domain → Translation along radial axis
-    
-    This makes the CNN's translation-equivariant convolutions naturally
-    handle rotation and scale variations.
-    
+
     Args:
-        img: Grayscale image (H, W).
-        angular_bins: Number of angular samples (height of output).
-        radial_bins: Number of radial samples (width of output).
-    
+        img: Grayscale (H, W) or RGB (H, W, 3) image.
+        angular_bins: Number of angular samples.
+        radial_bins: Number of radial samples.
+
     Returns:
-        Normalized log-polar spectrum in [0, 1], shape (angular_bins, radial_bins).
+        Grayscale: (angular_bins, radial_bins)
+        RGB: (3, angular_bins, radial_bins) — channels-first for PyTorch
     """
-    mag = compute_fft_magnitude(img)
 
-    H, W = mag.shape
-    center = (W // 2, H // 2)  # cv2 uses (x, y) convention
-    max_radius = min(H, W) // 2
+    def _single_channel_logpolar(single_ch):
+        mag = compute_fft_magnitude(single_ch)
+        H, W = mag.shape
+        center = (W // 2, H // 2)
+        max_radius = min(H, W) // 2
+        mag_lp = cv2.warpPolar(
+            mag,
+            dsize=(radial_bins, angular_bins),
+            center=center,
+            maxRadius=max_radius,
+            flags=cv2.WARP_POLAR_LOG + cv2.INTER_LINEAR,
+        )
+        return _normalize(mag_lp)
 
-    # warpPolar with WARP_POLAR_LOG gives log-polar mapping
-    mag_logpolar = cv2.warpPolar(
-        mag,
-        dsize=(radial_bins, angular_bins),
-        center=center,
-        maxRadius=max_radius,
-        flags=cv2.WARP_POLAR_LOG + cv2.INTER_LINEAR,
-    )
-
-    # normalize to [0, 1]
-    mn, mx = mag_logpolar.min(), mag_logpolar.max()
-    if mx - mn > 1e-10:
-        mag_logpolar = (mag_logpolar - mn) / (mx - mn)
+    if img.ndim == 3 and img.shape[2] == 3:
+        channels = [_single_channel_logpolar(img[:, :, c]) for c in range(3)]
+        return np.stack(channels, axis=0)  # (3, H, W)
     else:
-        mag_logpolar = np.zeros_like(mag_logpolar)
-
-    return mag_logpolar.astype(np.float32)
+        return _single_channel_logpolar(img)

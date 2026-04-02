@@ -264,12 +264,13 @@ def run_cross_validation(
     num_workers: int = 0,
     plot_dir: Path = None,
     dsp_cache_path: str = None,
+    color_mode: str = "grayscale",
 ) -> dict:
     """Run leave-one-sample-out 4-fold cross-validation."""
     config_name = f"{fft_mode}_{'dsp' if use_dsp else 'nodsp'}"
 
     if plot_dir is None:
-        plot_dir = Path("plots") / f"{config_name}_{epochs}ep"
+        plot_dir = Path("plots") / f"{config_name}_{color_mode}_{epochs}ep"
     plot_dir.mkdir(parents=True, exist_ok=True)
     print(f"\n{'=' * 60}")
     print(f"Config: {config_name}")
@@ -290,6 +291,7 @@ def run_cross_validation(
             use_dsp=use_dsp,
             fft_size=fft_size,
             dsp_cache_path=dsp_cache_path,
+            color_mode=color_mode,
             augment=True,
         )
         test_ds = KTHTIPS2Dataset(
@@ -299,6 +301,7 @@ def run_cross_validation(
             use_dsp=use_dsp,
             fft_size=fft_size,
             dsp_cache_path=dsp_cache_path,
+            color_mode=color_mode,
             augment=False,
         )
 
@@ -321,10 +324,12 @@ def run_cross_validation(
         )
 
         # build model
+        in_channels = 3 if color_mode == "rgb" else 1
         model = TextureClassifier(
             num_classes=train_ds.num_classes,
-            # fft_size=fft_size,
+            in_channels=in_channels,
             use_dsp=use_dsp,
+            dsp_dim=train_ds.dsp_dim,
         ).to(device)
 
         criterion = nn.CrossEntropyLoss()
@@ -423,9 +428,10 @@ def run_ablation(
     device,
     num_workers,
     dsp_cache_path=None,
+    color_mode="grayscale",
 ):
     """Run the full 2×2 ablation: {cartesian, logpolar} × {dsp, nodsp}."""
-    plot_dir = Path("plots") / f"ablation_{epochs}ep"
+    plot_dir = Path("plots") / f"ablation_{color_mode}_{epochs}ep"
     plot_dir.mkdir(parents=True, exist_ok=True)
 
     configs = [
@@ -449,6 +455,7 @@ def run_ablation(
             num_workers=num_workers,
             plot_dir=plot_dir,
             dsp_cache_path=dsp_cache_path,
+            color_mode=color_mode,
         )
         all_results.append(result)
 
@@ -518,6 +525,9 @@ def main():
         default=None,
         help="Path to precomputed dsp_features.json",
     )
+    parser.add_argument(
+        "--color_mode", type=str, default="grayscale", choices=["grayscale", "rgb"]
+    )
     args = parser.parse_args()
 
     if torch.cuda.is_available():
@@ -538,6 +548,7 @@ def main():
             device=device,
             num_workers=args.num_workers,
             dsp_cache_path=args.dsp_cache,
+            color_mode=args.color_mode,
         )
     else:
         run_cross_validation(
@@ -551,6 +562,7 @@ def main():
             device=device,
             num_workers=args.num_workers,
             dsp_cache_path=args.dsp_cache,
+            color_mode=args.color_mode,
         )
 
 
