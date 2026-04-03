@@ -30,3 +30,10 @@ Thumbs.db
 *.tar
 *.tar.gz
 *.zip
+
+# Virtual environment
+venv/
+
+# Model weights
+*.pt
+*.pth
