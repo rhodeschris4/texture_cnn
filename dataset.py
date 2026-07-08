@@ -96,6 +96,7 @@ class KTHTIPS2Dataset(Dataset):
         img_size: int = 200,
         fft_size: int = 200,
         augment: bool = False,
+        compute_spectrum: bool = True,
     ):
         super().__init__()
         self.root = Path(root)
@@ -105,6 +106,7 @@ class KTHTIPS2Dataset(Dataset):
         self.img_size = img_size
         self.fft_size = fft_size
         self.augment = augment
+        self.compute_spectrum = compute_spectrum
 
         self.materials, file_index = discover_dataset(root)
         self.mat_to_idx = {m: i for i, m in enumerate(self.materials)}
@@ -160,30 +162,29 @@ class KTHTIPS2Dataset(Dataset):
 
     def __getitem__(self, idx) -> dict:
         path, label = self.items[idx]
-        img = self._load_image(path)
+        result = {"label": torch.tensor(label, dtype=torch.long)}
 
-        # augment BEFORE FFT
-        if self.augment:
-            img = augment_image(img)
+        # compute FFT spectrum (skipped entirely for DSP-only runs)
+        if self.compute_spectrum:
+            img = self._load_image(path)
 
-        # compute FFT spectrum
-        if self.fft_mode == "logpolar":
-            spectrum = logpolar_fft(
-                img, angular_bins=self.fft_size, radial_bins=self.fft_size
-            )
-        else:
-            spectrum = cartesian_fft(img, output_size=self.fft_size)
+            # augment BEFORE FFT
+            if self.augment:
+                img = augment_image(img)
 
-        # grayscale: (H, W) -> (1, H, W), rgb: already (3, H, W) from preprocess
-        if spectrum.ndim == 2:
-            spectrum_tensor = torch.from_numpy(spectrum).unsqueeze(0)
-        else:
-            spectrum_tensor = torch.from_numpy(spectrum)
+            if self.fft_mode == "logpolar":
+                spectrum = logpolar_fft(
+                    img, angular_bins=self.fft_size, radial_bins=self.fft_size
+                )
+            else:
+                spectrum = cartesian_fft(img, output_size=self.fft_size)
 
-        result = {
-            "spectrum": spectrum_tensor,
-            "label": torch.tensor(label, dtype=torch.long),
-        }
+            # grayscale: (H, W) -> (1, H, W), rgb: already (3, H, W) from preprocess
+            if spectrum.ndim == 2:
+                spectrum_tensor = torch.from_numpy(spectrum).unsqueeze(0)
+            else:
+                spectrum_tensor = torch.from_numpy(spectrum)
+            result["spectrum"] = spectrum_tensor
 
         if self.use_dsp:
             # DSP features: use cache if available, otherwise compute

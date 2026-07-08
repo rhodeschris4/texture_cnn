@@ -112,22 +112,29 @@ class TextureClassifier(nn.Module):
         self,
         num_classes: int = 11,
         in_channels: int = 1,
+        use_cnn: bool = True,
         use_dsp: bool = True,
         dsp_dim: int = 80,
         cnn_feat_dim: int = 256,
         mlp_feat_dim: int = 64,
     ):
         super().__init__()
+        assert use_cnn or use_dsp, "Model needs at least one branch (CNN or DSP)."
+        self.use_cnn = use_cnn
         self.use_dsp = use_dsp
 
-        self.cnn = CNNBranch(in_channels=in_channels, feat_dim=cnn_feat_dim)
+        fusion_dim = 0
+        if use_cnn:
+            self.cnn = CNNBranch(in_channels=in_channels, feat_dim=cnn_feat_dim)
+            fusion_dim += cnn_feat_dim
+        else:
+            self.cnn = None
 
         if use_dsp:
             self.mlp = MLPBranch(input_dim=dsp_dim, feat_dim=mlp_feat_dim)
-            fusion_dim = cnn_feat_dim + mlp_feat_dim
+            fusion_dim += mlp_feat_dim
         else:
             self.mlp = None
-            fusion_dim = cnn_feat_dim
 
         self.classifier = nn.Sequential(
             nn.Linear(fusion_dim, 128),
@@ -136,14 +143,15 @@ class TextureClassifier(nn.Module):
             nn.Linear(128, num_classes),
         )
 
-    def forward(self, spectrum: torch.Tensor, dsp: torch.Tensor = None) -> torch.Tensor:
-        cnn_feat = self.cnn(spectrum)
-
+    def forward(
+        self, spectrum: torch.Tensor = None, dsp: torch.Tensor = None
+    ) -> torch.Tensor:
+        feats = []
+        if self.use_cnn:
+            feats.append(self.cnn(spectrum))
         if self.use_dsp and dsp is not None:
-            mlp_feat = self.mlp(dsp)
-            fused = torch.cat([cnn_feat, mlp_feat], dim=1)
-        else:
-            fused = cnn_feat
+            feats.append(self.mlp(dsp))
 
+        fused = feats[0] if len(feats) == 1 else torch.cat(feats, dim=1)
         logits = self.classifier(fused)
         return logits

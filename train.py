@@ -25,11 +25,14 @@ matplotlib.use("Agg")  # non-interactive backend
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import torch.multiprocessing as mp
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from dataset import SAMPLES, KTHTIPS2Dataset, get_fold_splits
 from model import TextureClassifier
+
+mp.set_sharing_strategy("file_system")
 
 # ─── Training ────────────────────────────────────────────────────────────────
 
@@ -41,7 +44,9 @@ def train_one_epoch(model, loader, criterion, optimizer, device):
     total = 0
 
     for batch in loader:
-        spectrum = batch["spectrum"].to(device)
+        spectrum = batch.get("spectrum")
+        if spectrum is not None:
+            spectrum = spectrum.to(device)
         label = batch["label"].to(device)
         dsp = batch.get("dsp")
         if dsp is not None:
@@ -70,7 +75,9 @@ def evaluate(model, loader, criterion, device):
     all_labels = []
 
     for batch in loader:
-        spectrum = batch["spectrum"].to(device)
+        spectrum = batch.get("spectrum")
+        if spectrum is not None:
+            spectrum = spectrum.to(device)
         label = batch["label"].to(device)
         dsp = batch.get("dsp")
         if dsp is not None:
@@ -176,7 +183,7 @@ def plot_ablation_summary(all_results: list, plot_dir: Path):
     means = [r["mean_accuracy"] * 100 for r in all_results]
     stds = [r["std_accuracy"] * 100 for r in all_results]
 
-    colors = ["#4C72B0", "#55A868", "#C44E52", "#8172B2"]
+    colors = ["#4C72B0", "#55A868", "#C44E52", "#8172B2", "#CCB974"]
     bars = ax.bar(
         range(len(names)),
         means,
@@ -219,7 +226,7 @@ def plot_fold_comparison(all_results: list, plot_dir: Path):
     n_configs = len(all_results)
     x = np.arange(len(SAMPLES))
     width = 0.8 / n_configs
-    colors = ["#4C72B0", "#55A868", "#C44E52", "#8172B2"]
+    colors = ["#4C72B0", "#55A868", "#C44E52", "#8172B2", "#CCB974"]
 
     for i, r in enumerate(all_results):
         fold_accs = [r["folds"][s] * 100 for s in SAMPLES]
@@ -256,6 +263,7 @@ def run_cross_validation(
     data_root: str,
     fft_mode: str,
     use_dsp: bool,
+    use_cnn: bool = True,
     epochs: int = 30,
     batch_size: int = 32,
     lr: float = 3e-4,  # changed from 1e-4
@@ -267,7 +275,12 @@ def run_cross_validation(
     color_mode: str = "grayscale",
 ) -> dict:
     """Run leave-one-sample-out 4-fold cross-validation."""
-    config_name = f"{fft_mode}_{'dsp' if use_dsp else 'nodsp'}"
+    if not use_cnn:
+        config_name = "dsponly"
+    elif use_dsp:
+        config_name = f"{fft_mode}_dsp"
+    else:
+        config_name = f"{fft_mode}_nodsp"
 
     if plot_dir is None:
         plot_dir = Path("plots") / f"{config_name}_{color_mode}_{epochs}ep"
@@ -293,6 +306,7 @@ def run_cross_validation(
             dsp_cache_path=dsp_cache_path,
             color_mode=color_mode,
             augment=True,
+            compute_spectrum=use_cnn,
         )
         test_ds = KTHTIPS2Dataset(
             root=data_root,
@@ -303,6 +317,7 @@ def run_cross_validation(
             dsp_cache_path=dsp_cache_path,
             color_mode=color_mode,
             augment=False,
+            compute_spectrum=use_cnn,
         )
 
         if class_names is None:
@@ -328,6 +343,7 @@ def run_cross_validation(
         model = TextureClassifier(
             num_classes=train_ds.num_classes,
             in_channels=in_channels,
+            use_cnn=use_cnn,
             use_dsp=use_dsp,
             dsp_dim=train_ds.dsp_dim,
         ).to(device)
@@ -409,6 +425,7 @@ def run_cross_validation(
     return {
         "config": config_name,
         "fft_mode": fft_mode,
+        "use_cnn": use_cnn,
         "use_dsp": use_dsp,
         "mean_accuracy": float(mean_acc),
         "std_accuracy": float(std_acc),
@@ -430,22 +447,25 @@ def run_ablation(
     dsp_cache_path=None,
     color_mode="grayscale",
 ):
-    """Run the full 2×2 ablation: {cartesian, logpolar} × {dsp, nodsp}."""
+    """Run the full ablation: {cartesian, logpolar} × {dsp, nodsp}, plus DSP-only."""
     plot_dir = Path("plots") / f"ablation_{color_mode}_{epochs}ep"
     plot_dir.mkdir(parents=True, exist_ok=True)
 
+    # (fft_mode, use_cnn, use_dsp)
     configs = [
-        ("cartesian", False),
-        ("cartesian", True),
-        ("logpolar", False),
-        ("logpolar", True),
+        ("cartesian", True, False),
+        ("cartesian", True, True),
+        ("logpolar", True, False),
+        ("logpolar", True, True),
+        ("none", False, True),  # DSP-only baseline (no CNN, no FFT)
     ]
 
     all_results = []
-    for fft_mode, use_dsp in configs:
+    for fft_mode, use_cnn, use_dsp in configs:
         result = run_cross_validation(
             data_root=data_root,
             fft_mode=fft_mode,
+            use_cnn=use_cnn,
             use_dsp=use_dsp,
             epochs=epochs,
             batch_size=batch_size,
@@ -485,6 +505,10 @@ def run_ablation(
     print(f"{'Cartesian':>15} {cart.get(False, 0):>12.4f} {cart.get(True, 0):>12.4f}")
     print(f"{'Log-Polar':>15} {lp.get(False, 0):>12.4f} {lp.get(True, 0):>12.4f}")
 
+    dsponly = next((r["mean_accuracy"] for r in all_results if not r["use_cnn"]), None)
+    if dsponly is not None:
+        print(f"{'DSP-only':>15} {dsponly:>25.4f}")
+
     # save results + plots into the run directory
     out_path = plot_dir / "results.json"
     with open(out_path, "w") as f:
@@ -512,7 +536,12 @@ def main():
         "--use_dsp", action="store_true", help="Include 80-dim DSP features"
     )
     parser.add_argument(
-        "--ablation", action="store_true", help="Run full 2x2 ablation study"
+        "--dsp_only",
+        action="store_true",
+        help="Train DSP branch only (no CNN, no FFT)",
+    )
+    parser.add_argument(
+        "--ablation", action="store_true", help="Run full ablation study (+ DSP-only)"
     )
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--batch_size", type=int, default=32)
@@ -554,7 +583,8 @@ def main():
         run_cross_validation(
             data_root=args.data_root,
             fft_mode=args.fft_mode,
-            use_dsp=args.use_dsp,
+            use_cnn=not args.dsp_only,
+            use_dsp=True if args.dsp_only else args.use_dsp,
             epochs=args.epochs,
             batch_size=args.batch_size,
             lr=args.lr,
